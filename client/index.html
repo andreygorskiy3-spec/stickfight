@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StickFight Online</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#1a1a2e; display:flex; align-items:center; justify-content:center; height:100vh; font-family:'Courier New',monospace; overflow:hidden; }
+
+/* MENU */
+#menu {
+  position:fixed; inset:0; background:#1a1a2e;
+  display:flex; align-items:center; justify-content:center; z-index:100;
+}
+.menu-box {
+  background:#16213e; border:2px solid #e74c3c;
+  padding:40px 50px; text-align:center; min-width:320px;
+  box-shadow:0 0 40px rgba(231,76,60,0.3);
+}
+.menu-title { font-size:42px; font-weight:900; color:#e74c3c; letter-spacing:4px; margin-bottom:6px; }
+.menu-sub { font-size:11px; color:#555; letter-spacing:3px; margin-bottom:30px; }
+.menu-box input {
+  width:100%; padding:12px; background:rgba(255,255,255,0.05);
+  border:1px solid rgba(255,255,255,0.15); color:#fff;
+  font-family:inherit; font-size:16px; text-align:center;
+  outline:none; margin-bottom:16px;
+}
+.menu-box input:focus { border-color:#e74c3c; }
+.btn-play {
+  width:100%; padding:14px; background:#e74c3c; border:none;
+  color:#fff; font-family:inherit; font-size:14px; font-weight:900;
+  letter-spacing:4px; cursor:pointer; transition:all 0.2s;
+}
+.btn-play:hover { background:#c0392b; transform:translateY(-2px); }
+.menu-info { font-size:11px; color:#555; margin-top:14px; letter-spacing:2px; }
+#menuError { color:#e74c3c; font-size:12px; margin-top:10px; min-height:16px; }
+
+/* GAME */
+#gameWrap { position:relative; display:none; }
+canvas { display:block; border:2px solid #333; background:#0f3460; }
+
+/* HUD */
+#hud {
+  position:absolute; top:0; left:0; right:0;
+  display:flex; justify-content:space-between; align-items:center;
+  padding:8px 12px; background:rgba(0,0,0,0.7); pointer-events:none;
+}
+.hud-timer { font-size:24px; font-weight:900; color:#fff; }
+.hud-players { display:flex; gap:12px; }
+.hp-bar { display:flex; flex-direction:column; align-items:center; gap:3px; }
+.hp-name { font-size:10px; letter-spacing:1px; }
+.hp-track { width:60px; height:6px; background:rgba(255,255,255,0.15); border-radius:3px; }
+.hp-fill { height:100%; border-radius:3px; transition:width 0.15s; }
+
+/* BANNER */
+#banner {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  background:rgba(0,0,0,0.92); border:2px solid #e74c3c;
+  padding:20px 40px; text-align:center; display:none;
+}
+#bannerText { font-size:26px; font-weight:900; color:#e74c3c; letter-spacing:4px; }
+#bannerSub { font-size:12px; color:#888; margin-top:6px; letter-spacing:2px; }
+
+/* SCORES */
+#scores {
+  position:absolute; bottom:8px; left:50%; transform:translateX(-50%);
+  display:flex; gap:16px; pointer-events:none;
+}
+.score-entry { font-size:12px; font-weight:900; letter-spacing:2px; text-shadow:0 0 8px currentColor; }
+
+/* CONTROLS HINT */
+#hint { position:absolute; bottom:8px; right:12px; font-size:10px; color:#444; letter-spacing:1px; pointer-events:none; }
+
+/* WAITING */
+#waiting { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); text-align:center; color:#888; font-size:13px; letter-spacing:3px; }
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <div class="menu-box">
+    <div class="menu-title">STICK<span style="color:#fff">FIGHT</span></div>
+    <div class="menu-sub">ONLINE MULTIPLAYER · UP TO 5 PLAYERS</div>
+    <input type="text" id="nameInput" placeholder="YOUR NAME" maxlength="16" autocomplete="off">
+    <button class="btn-play" onclick="joinGame()">▶ FIGHT!</button>
+    <div class="menu-info">WASD / Arrow keys — Move &nbsp;|&nbsp; Space / Click — Attack</div>
+    <div id="menuError"></div>
+  </div>
+</div>
+
+<div id="gameWrap">
+  <canvas id="canvas" width="900" height="550"></canvas>
+  <div id="hud">
+    <div class="hud-timer" id="timerEl">1:00</div>
+    <div class="hud-players" id="hpBars"></div>
+  </div>
+  <div id="banner"><div id="bannerText">FIGHT!</div><div id="bannerSub"></div></div>
+  <div id="scores"></div>
+  <div id="hint">WASD Move · Space/Click Attack</div>
+  <div id="waiting" style="display:none">Waiting for players...</div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = 900, H = 550;
+
+let socket, myId;
+let players = {};
+let phase = 'waiting';
+let timer = 60;
+let keys = {};
+let mouseDown = false;
+let lastInput = {};
+let hitFlashes = {}; // id -> frames
+
+// ── CONNECT ──────────────────────────────────────────────
+function joinGame() {
+  const name = document.getElementById('nameInput').value.trim() || 'Fighter';
+  document.getElementById('menu').style.display = 'none';
+  document.getElementById('gameWrap').style.display = 'block';
+
+  socket = io();
+
+  socket.on('connect', () => socket.emit('join', { name }));
+
+  socket.on('full', () => {
+    document.getElementById('menu').style.display = 'flex';
+    document.getElementById('gameWrap').style.display = 'none';
+    document.getElementById('menuError').textContent = 'Server full (max 5 players)';
+  });
+
+  socket.on('joined', d => {
+    myId = d.id;
+    players = d.players;
+    phase = d.phase;
+    timer = d.timer;
+    updateHpBars();
+    updateScores();
+    if (phase === 'waiting') document.getElementById('waiting').style.display = 'block';
+  });
+
+  socket.on('playerJoined', d => { players = d.players; updateHpBars(); updateScores(); });
+  socket.on('playerLeft',   d => { players = d.players; updateHpBars(); updateScores(); });
+
+  socket.on('roundStart', d => {
+    players = d.players; phase = 'fighting'; timer = 60;
+    document.getElementById('waiting').style.display = 'none';
+    showBanner('FIGHT!', '', 1200);
+    updateHpBars(); updateScores();
+  });
+
+  socket.on('tick', d => {
+    players = d.players; timer = d.timer;
+    updateHpBars();
+  });
+
+  socket.on('hit', d => {
+    hitFlashes[d.victim] = 6;
+    players[d.victim] && (players[d.victim].hp = d.hp);
+    updateHpBars();
+  });
+
+  socket.on('roundEnd', d => {
+    players = d.players; phase = 'roundEnd';
+    showBanner(d.winnerName === 'Draw!' ? 'DRAW!' : d.winnerName + ' WINS!', 'Next round in 4s...', 3800);
+    updateHpBars(); updateScores();
+  });
+
+  // Input loop
+  setInterval(sendInput, 50);
+  requestAnimationFrame(render);
+}
+
+// ── INPUT ────────────────────────────────────────────────
+document.addEventListener('keydown', e => { keys[e.code] = true; e.preventDefault(); });
+document.addEventListener('keyup',   e => { keys[e.code] = false; });
+canvas.addEventListener('mousedown', () => mouseDown = true);
+canvas.addEventListener('mouseup',   () => mouseDown = false);
+
+function sendInput() {
+  if (!socket || phase !== 'fighting') return;
+  let dx = 0, dy = 0;
+  if (keys['KeyA']||keys['ArrowLeft'])  dx -= 1;
+  if (keys['KeyD']||keys['ArrowRight']) dx += 1;
+  if (keys['KeyW']||keys['ArrowUp'])    dy -= 1;
+  if (keys['KeyS']||keys['ArrowDown'])  dy += 1;
+  const attack = !!(keys['Space']||keys['KeyJ']||mouseDown);
+
+  const inp = { dx, dy, attack };
+  if (JSON.stringify(inp) !== JSON.stringify(lastInput)) {
+    socket.emit('input', inp);
+    lastInput = inp;
+  }
+}
+
+// ── RENDER ───────────────────────────────────────────────
+function render() {
+  requestAnimationFrame(render);
+  ctx.clearRect(0, 0, W, H);
+
+  // Background / arena
+  drawArena();
+
+  // Players
+  Object.values(players).forEach(p => drawPlayer(p));
+
+  // Timer
+  document.getElementById('timerEl').textContent = fmtTime(timer);
+}
+
+function drawArena() {
+  // Floor
+  ctx.fillStyle = '#0f3460';
+  ctx.fillRect(0, 0, W, H);
+
+  // Grid lines subtle
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+  // Platforms
+  ctx.fillStyle = '#1a4a7a';
+  ctx.fillRect(50, 350, 200, 20);
+  ctx.fillRect(350, 200, 200, 20);
+  ctx.fillRect(650, 350, 200, 20);
+  ctx.fillRect(150, 480, 150, 20);
+  ctx.fillRect(600, 480, 150, 20);
+  ctx.fillRect(350, 450, 200, 20);
+
+  // Arena border glow
+  ctx.strokeStyle = 'rgba(231,76,60,0.3)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, W-4, H-4);
+}
+
+function drawPlayer(p) {
+  if (!p.alive) return;
+
+  const x = p.x, y = p.y;
+  const flash = hitFlashes[p.id] > 0;
+  if (flash) hitFlashes[p.id]--;
+
+  const col = flash ? '#ffffff' : p.color;
+  const dir = p.dir || 1;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(0, 28, 18, 6, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // ── STICK FIGURE ──────────────────────────────────────
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Body
+  ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(0, 14); ctx.stroke();
+
+  // Head
+  ctx.beginPath();
+  ctx.arc(0, -18, 10, 0, Math.PI*2);
+  ctx.fillStyle = col;
+  ctx.fill();
+  // Eyes
+  ctx.fillStyle = '#1a1a2e';
+  ctx.beginPath(); ctx.arc(dir*3, -19, 2, 0, Math.PI*2); ctx.fill();
+
+  // Legs
+  ctx.strokeStyle = col;
+  ctx.beginPath(); ctx.moveTo(0,14); ctx.lineTo(-10,28); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0,14); ctx.lineTo(10,28); ctx.stroke();
+
+  // Arms + stick weapon
+  if (p.attacking) {
+    // Attack pose — one arm swings with stick
+    const ang = p.attackAngle || 0;
+    const armX = Math.cos(ang) * 28;
+    const armY = Math.sin(ang) * 28;
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(armX*0.5, armY*0.5); ctx.stroke();
+    // Stick
+    ctx.strokeStyle = '#8B6914';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(armX*0.5, armY*0.5);
+    ctx.lineTo(armX*1.1, armY*1.1);
+    ctx.stroke();
+    // Swing arc
+    ctx.strokeStyle = col + '88';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 38, ang-0.8, ang+0.8);
+    ctx.stroke();
+    // Other arm
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(-dir*14, 10); ctx.stroke();
+  } else {
+    // Idle — arms down with stick in hand
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(dir*14, 12); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(-dir*12, 10); ctx.stroke();
+    // Stick held
+    ctx.strokeStyle = '#8B6914';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(dir*14, 12);
+    ctx.lineTo(dir*22, -10);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // Name tag
+  ctx.font = 'bold 11px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(x-24, y-46, 48, 14);
+  ctx.fillStyle = p.id === myId ? '#fff' : p.color;
+  ctx.fillText(p.name, x, y-35);
+
+  // HP bar above head
+  const bw = 44, bh = 5;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(x - bw/2, y - 52, bw, bh);
+  const hpPct = Math.max(0, p.hp) / 100;
+  ctx.fillStyle = hpPct > 0.5 ? '#2ecc71' : hpPct > 0.25 ? '#f39c12' : '#e74c3c';
+  ctx.fillRect(x - bw/2, y - 52, bw * hpPct, bh);
+}
+
+// ── UI HELPERS ───────────────────────────────────────────
+function updateHpBars() {
+  const el = document.getElementById('hpBars');
+  el.innerHTML = '';
+  Object.values(players).forEach(p => {
+    const hp = Math.max(0, p.hp);
+    el.innerHTML += `
+      <div class="hp-bar">
+        <div class="hp-name" style="color:${p.color}">${p.name}</div>
+        <div class="hp-track"><div class="hp-fill" style="width:${hp}%;background:${hp>50?'#2ecc71':hp>25?'#f39c12':'#e74c3c'}"></div></div>
+      </div>`;
+  });
+}
+
+function updateScores() {
+  const el = document.getElementById('scores');
+  el.innerHTML = Object.values(players)
+    .sort((a,b)=>(b.score||0)-(a.score||0))
+    .map(p=>`<span class="score-entry" style="color:${p.color}">${p.name}: ${p.score||0}</span>`)
+    .join('');
+}
+
+function showBanner(text, sub, dur) {
+  const b = document.getElementById('banner');
+  document.getElementById('bannerText').textContent = text;
+  document.getElementById('bannerSub').textContent = sub;
+  b.style.display = 'block';
+  setTimeout(() => b.style.display = 'none', dur);
+}
+
+function fmtTime(s) {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s/60) + ':' + (s%60).toString().padStart(2,'0');
+}
+
+document.getElementById('nameInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') joinGame();
+});
+</script>
+</body>
+</html>
